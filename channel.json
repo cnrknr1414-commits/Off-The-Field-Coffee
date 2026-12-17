@@ -1,0 +1,45 @@
+{
+  "name": "OFF THE FIELD COFFEE",
+  "outro_tag": "49ERS NEWS EVERY DAY",
+  "editorial": "news",
+  "clip_offset": 137,
+  "team": "San Francisco 49ers",
+  "nickname": "49ers",
+  "league": "NFL",
+  "sport": "football",
+  "venue": "Levi's Stadium",
+  "sources": "ESPN, The Athletic, NFL.com",
+  "hashtags": "#49ers #NFL #FTTB",
+  "roster": [],
+  "tts_engine": "eleven",
+  "eleven_voice_id": "",
+  "palette": {
+    "primary": [
+      170,
+      0,
+      0
+    ],
+    "secondary": [
+      179,
+      153,
+      93
+    ],
+    "ink": [
+      12,
+      14,
+      30
+    ]
+  },
+  "hook_cut": 2.8,
+  "body_cut": 3.4,
+  "photo_zoom": 0.08,
+  "overlay_kinds": [
+    "speech",
+    "lower3",
+    "comic",
+    "chat"
+  ],
+  "overlay_every_sec": 25,
+  "bounce": true,
+  "thumb_engine": "none"
+}
