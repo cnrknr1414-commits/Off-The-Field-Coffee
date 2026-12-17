@@ -1,0 +1,369 @@
+name: render-queue
+# Sıra ile değil, aynı anda: content/queue içine kaç ses dosyası atarsan
+# her biri için ayrı bir makine kalkar ve kendi videosunu kurar.
+#
+# Kural: dosyanın adı videonun başlığıdır ve aynı zamanda kimliğidir.
+# O ada karşılık gelen bir Release zaten varsa o dosya atlanır — yani
+# kuyruğu temizlemeyi unutsan da aynı video ikinci kez render edilmez.
+# Yeniden kurdurmak istersen: ya dosyanın adını değiştir, ya o Release'i sil.
+#
+# Bu workflow YouTube'a hiçbir şey yüklemez. Video Release olarak yayınlanır,
+# indirmeyi ve kanala yüklemeyi sahibi elle yapar.
+on:
+  push:
+    paths:
+      - "content/queue/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.list.outputs.jobs }}
+      count: ${{ steps.list.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kuyruğu oku
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/queue_plan.py
+
+  video:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      # Wikimedia oyuncu fotoğraflarını çekerken aynı anda çok istek atarsak
+      # 429 yiyoruz; üçer üçer gitmek hem hızlı hem güvenli.
+      max-parallel: 3
+      matrix:
+        item: ${{ fromJson(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.item.title }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          # 11 Kasim: Ubuntu guvenlik sunucusu GitHub'dan erisilemeyince apt
+          # 1 saat takilip render dustu. ffmpeg varsa kullan, apt'ye en fazla
+          # 4 dk ver, olmazsa hazir ffmpeg'i (BtbN) GitHub'dan indir.
+          if ! command -v ffmpeg >/dev/null; then
+            if ! timeout 240 bash -c 'sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg'; then
+              echo "apt erisilemedi, ffmpeg GitHub'dan indiriliyor"
+              curl -fsSL --retry 3 -o /tmp/ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+              tar -xf /tmp/ff.tar.xz -C /tmp
+              sudo cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ff* /usr/local/bin/
+            fi
+          fi
+          ffmpeg -version | head -1
+          pip install -q Pillow numpy pydub rembg onnxruntime opencv-python-headless faster-whisper
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Hareketli grafikler (Remotion)
+        continue-on-error: true
+        run: |
+          # Remotion sadece açılıştaki grafikleri üretiyor; kurulamazsa video
+          # yine çıkar, sayfalar eski ffmpeg yöntemiyle çizilir.
+          if [ -f scripts/remotion_setup.py ]; then
+            python3 scripts/remotion_setup.py
+            if [ -x /usr/bin/google-chrome ]; then
+              echo "REMOTION_CHROME=/usr/bin/google-chrome" >> $GITHUB_ENV
+            else
+              (cd remotion && npx --yes remotion browser ensure) || true
+            fi
+          else
+            echo "remotion_setup.py yok — grafikler ffmpeg ile cizilecek"
+          fi
+
+      - name: Sesi çöz ve kurguyu ona göre kes
+        env:
+          AUDIO_FILE: ${{ matrix.item.path }}
+          WHISPER_MODEL: ${{ vars.WHISPER_MODEL || 'small' }}
+          PUNCH_EVERY: ${{ vars.PUNCH_EVERY || '4' }}
+        run: |
+          mkdir -p content/current
+          python3 scripts/align.py
+
+      - name: Download media libraries
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_PAT || github.token }}
+          MEDIA_REPO: ${{ vars.MEDIA_REPO || github.repository }}
+          MUSIC_REPO: ${{ vars.MUSIC_REPO || github.repository }}
+          VIDEO_TITLE: ${{ matrix.item.title }}
+          PLAYER_POOL_MIN: ${{ vars.PLAYER_POOL_MIN || '12' }}
+          # 25.000 karakterlik metin ~29 dakikalik video demek: govdede
+          # 3,9 saniyede bir kesim, yani ~450 kesim. 320 klip her klibi
+          # 1,4 kez kullanirdi; 420 ile neredeyse her kesime ayri klip duser.
+          BROLL_SAMPLE: ${{ vars.BROLL_SAMPLE || '420' }}
+        run: |
+          mkdir -p work/broll work/music work/photos work/ambient work/motion
+          # b-roll birden fazla release'e bolunuyor: GitHub bir release'e en fazla
+          # 1000 dosya kabul ediyor. broll, broll2, broll3... etiketli hepsi indirilir;
+          # yeni stok eklemek icin bir sonraki numarayla release acmak yeterli.
+          # Her etiket kendi alt klasorune iner, ayni adli dosyalar cakismaz
+          # (assemble.py work/broll'u alt klasorleriyle birlikte tarar).
+          all_tags=$(gh release list -R "$MEDIA_REPO" --limit 1000 --json tagName -q '.[].tagName' || true)
+
+          # OYUNCUYA OZEL HAVUZ. Her video tek bir oyuncuyu anlatiyor; o oyuncu
+          # icin "oyuncu-<isim>" etiketli bir release varsa (oyuncu-patrick-mahomes)
+          # ve metin o oyuncudan bahsediyorsa video o havuzdan kurulur. Hangi
+          # oyuncu oldugunu metin ve basliktan pick_player_pool.py cikariyor.
+          use_general=1
+          player_tag=$(printf '%s\n' "$all_tags" | python3 scripts/pick_player_pool.py content/current/script.json "$VIDEO_TITLE" || true)
+          if [ -n "$player_tag" ]; then
+            mkdir -p work/broll/oyuncu
+            gh release download "$player_tag" -R "$MEDIA_REPO" -D work/broll/oyuncu || echo "$player_tag indirilemedi"
+            n=$(find work/broll/oyuncu -type f | wc -l)
+            echo "OYUNCU HAVUZU: $player_tag ($n klip)"
+            if [ "$n" -ge "$PLAYER_POOL_MIN" ]; then
+              use_general=0
+            else
+              echo "oyuncu havuzu $PLAYER_POOL_MIN klipten az — genel broll ile tamamlaniyor"
+            fi
+          else
+            echo "bu metne uyan oyuncu havuzu yok — genel broll kullaniliyor"
+          fi
+
+          if [ "$use_general" = 1 ]; then
+            broll_tags=$(printf '%s\n' "$all_tags" | grep -E '^broll[0-9]*$' || true)
+            [ -n "$broll_tags" ] || broll_tags="broll"
+
+            # ---- YENI / ESKI STOK KARISIMI -------------------------------------
+            # Yeni klipler bazen broll'e, bazen broll2'ye, bazen broll3'e yuklendi.
+            # Yani etiket adina bakarak "yeni" olani bulamayiz. Bunun yerine her
+            # dosyanin GitHub'a YUKLENME TARIHINE bakiyoruz: esikten sonra yuklenen
+            # her klip yeni sayilir, hangi release'de oldugu farketmez.
+            NEW_SHARE=${NEW_STOCK_SHARE:-70}
+            SINCE="${NEW_STOCK_SINCE:-}"
+            if [ -z "$SINCE" ]; then
+              SINCE=$(date -u -d "${NEW_STOCK_DAYS:-30} days ago" +%Y-%m-%dT%H:%M:%SZ)
+            fi
+            echo "YENI STOK ESIGI: $SINCE   (hedef karisim: %$NEW_SHARE yeni)"
+            
+            : > work/broll_new.txt
+            : > work/broll_old.txt
+            for tag in $broll_tags; do
+              gh release view "$tag" -R "$MEDIA_REPO" --json assets \
+                 -q '.assets[] | "\(.createdAt)\t\(.name)"' 2>/dev/null \
+              | while IFS=$'\t' read -r created name; do
+                  case "$name" in
+                    *.mp4|*.MP4|*.mov|*.MOV|*.mkv|*.webm|*.m4v) ;;
+                    *) continue ;;
+                  esac
+                  if [[ "$created" > "$SINCE" ]]; then
+                    printf '%s\t%s\n' "$tag" "$name" >> work/broll_new.txt
+                  else
+                    printf '%s\t%s\n' "$tag" "$name" >> work/broll_old.txt
+                  fi
+                done
+            done
+            
+            n_new=$(wc -l < work/broll_new.txt)
+            n_old=$(wc -l < work/broll_old.txt)
+            limit=${BROLL_SAMPLE:-420}
+            echo "STOK HAVUZU: $n_new yeni + $n_old eski klip bulundu"
+            
+            if [ "$((n_new + n_old))" -eq 0 ]; then
+              echo "UYARI: hic stok klip bulunamadi — broll release'i taslakta mi kaldi?"
+              : > work/broll_pick.txt
+            else
+              want_new=$(( limit * NEW_SHARE / 100 ))
+              want_old=$(( limit - want_new ))
+              [ "$want_new" -le "$n_new" ] || want_new=$n_new
+              [ "$want_old" -le "$n_old" ] || want_old=$n_old
+              # Bir taraf hedefi dolduramiyorsa (ornegin o kanala henuz yeni stok
+              # yuklenmediyse) eksigi digerinden tamamla — video yarim kalmasin.
+              deficit=$(( limit - want_new - want_old ))
+              if [ "$deficit" -gt 0 ] && [ "$n_new" -gt "$want_new" ]; then
+                add=$(( n_new - want_new )); [ "$add" -gt "$deficit" ] && add=$deficit
+                want_new=$(( want_new + add )); deficit=$(( deficit - add ))
+              fi
+              if [ "$deficit" -gt 0 ] && [ "$n_old" -gt "$want_old" ]; then
+                add=$(( n_old - want_old )); [ "$add" -gt "$deficit" ] && add=$deficit
+                want_old=$(( want_old + add ))
+              fi
+              : > work/broll_pick.txt
+              [ "$want_new" -gt 0 ] && shuf -n "$want_new" work/broll_new.txt >> work/broll_pick.txt
+              [ "$want_old" -gt 0 ] && shuf -n "$want_old" work/broll_old.txt >> work/broll_pick.txt
+              total=$(( want_new + want_old ))
+              pct=0; [ "$total" -gt 0 ] && pct=$(( want_new * 100 / total ))
+              echo "BU VIDEO: $want_new yeni + $want_old eski = $total klip  (%$pct yeni)"
+            fi
+            
+            export GH_TOKEN MEDIA_REPO GITHUB_REPOSITORY
+            dl_one() {
+              tag=${1%%$'\t'*}; file=${1#*$'\t'}
+              [ -n "$file" ] || return 0
+              mkdir -p "work/broll/$tag"
+              pat=$(printf '%s' "$file" | sed 's/[][*?\\]/\\&/g')
+              gh release download "$tag" -R "$MEDIA_REPO" -p "$pat" \
+                -D "work/broll/$tag" --clobber >/dev/null 2>&1 \
+                || echo "indirilemedi: $tag / $file"
+            }
+            export -f dl_one
+            if [ -s work/broll_pick.txt ]; then
+              tr '\n' '\0' < work/broll_pick.txt \
+                | xargs -0 -P 8 -I{} bash -c 'dl_one "$@"' _ {}
+            fi
+            echo "indirilen klip: $(find work/broll -type f 2>/dev/null | wc -l)"
+            # ---- YENI / ESKI STOK KARISIMI SONU --------------------------------
+          fi
+          # Suno ayni parcayi hem mp3 hem wav verir ve ikisi de yuklenir. wav'lar
+          # 35-40 MB, mp3'ler 4 MB ve icerik ayni. Once sadece mp3 denenir;
+          # hic mp3 yoksa ne varsa indirilir.
+          gh release download music -R "$MUSIC_REPO" -p '*.mp3' -D work/music 2>/dev/null \
+            || gh release download music -R "$MUSIC_REPO" -D work/music \
+            || echo "no music release"
+          echo "muzik dosyasi: $(ls work/music 2>/dev/null | wc -l)"
+          gh release download photos -R "$MEDIA_REPO" -D work/photos || echo "no photos release"
+          # ---- BROLL RELEASE'LERINDEKI FOTOGRAFLAR ---------------------------
+          # Oyuncu fotograflari bazen photos release'ine, bazen dogrudan broll /
+          # broll2 / broll3 icine yukleniyor. assemble.py work/broll altinda sadece
+          # video uzantilarini tariyor, yani oraya atilan jpg'ler sessizce yok
+          # sayiliyordu. Burada butun broll etiketleri fotograf icin de taranip
+          # bulunanlar work/photos altina iniyor.
+          mkdir -p work/photos
+          : > work/photo_list.txt
+          pb_tags="$broll_tags"
+          for tag in $pb_tags; do
+            gh release view "$tag" -R "$MEDIA_REPO" --json assets \
+               -q '.assets[].name' 2>/dev/null \
+            | while read -r name; do
+                case "$name" in
+                  *.jpg|*.JPG|*.jpeg|*.JPEG|*.png|*.PNG|*.webp|*.WEBP)
+                    printf '%s\t%s\n' "$tag" "$name" >> work/photo_list.txt ;;
+                esac
+              done
+          done
+          n_photo=$(wc -l < work/photo_list.txt)
+          if [ "$n_photo" -gt 0 ]; then
+            echo "BROLL ICINDE FOTOGRAF: $n_photo dosya -> work/photos"
+            export GH_TOKEN
+            dl_photo() {
+              tag=${1%%$'\t'*}; file=${1#*$'\t'}
+              [ -n "$file" ] || return 0
+              pat=$(printf '%s' "$file" | sed 's/[][*?\\]/\\&/g')
+              gh release download "$tag" -R "$MEDIA_REPO" -p "$pat" \
+                -D work/photos --clobber >/dev/null 2>&1 \
+                || echo "foto indirilemedi: $tag / $file"
+            }
+            export -f dl_photo
+            tr '\n' '\0' < work/photo_list.txt \
+              | xargs -0 -P 8 -I{} bash -c 'dl_photo "$@"' _ {}
+          fi
+          # Stok klasorune dusmus resimler: assemble.py work/broll altinda sadece
+          # video uzantilarini tariyor, oradaki jpg'ler yok sayilirdi.
+          find work/broll -type f \( -iname '*.jpg' -o -iname '*.jpeg' \
+               -o -iname '*.png' -o -iname '*.webp' \) \
+               -exec mv -f {} work/photos/ \; 2>/dev/null || true
+          echo "toplam fotograf: $(find work/photos -type f 2>/dev/null | wc -l)"
+          # ---- BROLL FOTOGRAFLARI SONU ---------------------------------------
+          # stadyum ugultusu / ortam sesi — opsiyonel, yoksa video sessiz zeminde kalir
+          gh release download ambient -R "$MEDIA_REPO" -D work/ambient || echo "no ambient release"
+          # hareketli grafik kutuphanesi — motion-lib is akisi bir kez uretir,
+          # burada stok video gibi indirilir
+          gh release download motion -R "$MEDIA_REPO" -D work/motion || echo "no motion release"
+          python3 scripts/photos.py content/current/script.json || echo "auto photos skipped"
+
+      - name: Visuals
+        run: python3 scripts/visuals.py content/current/script.json
+
+      - name: Sound effects
+        run: python3 scripts/sfx.py
+
+      - name: Assemble
+        env:
+          # sessiz açılış yok: video ilk söylenen kelimeyle başlasın
+          INTRO: "0"
+          # Aynı stok klip bir videoda ikinci kez görünmesin:
+          # CUTIN_RATE 0 -> bir önceki klibi yakınlaştırıp tekrar kullanan
+          #   "cut-in" kapalı (varsayılan %22 idi; arka arkaya aynı görüntü veriyordu)
+          # BROLL_COOLDOWN çok büyük -> video boyunca kullanılan her klip havuz
+          #   tükenene kadar dışarıda kalır (varsayılan 8 idi). broll + broll2 +
+          #   ... hepsi tek havuzda, her videoya kendi tohumuyla karışık gelir.
+          CUTIN_RATE: "0"
+          BROLL_COOLDOWN: "100000"
+        run: python3 scripts/assemble.py content/current/script.json
+
+      - name: Videoyu indirmeye aç
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SIZE=$(du -h work/final.mp4 | cut -f1)
+
+          # GitHub tek dosyada 2 GB siniri koyuyor; uzun bir kayit bunu asarsa
+          # video kaybolmasin diye parcalara bolup oyle yayinliyoruz.
+          SIZE_B=$(stat -c%s work/final.mp4)
+          TARGET=1600000000
+          NOTE=""
+          FILES="work/final.mp4"
+          if [ "$SIZE_B" -gt "$TARGET" ]; then
+            # Bolme isi videonun ikinci bir kopyasini yaziyor. Kurgu artiklari
+            # (segmentler, stok videolar, fotograflar) diskte durdugu surece
+            # yer kalmiyor ve "No space left on device" ile dusuyorduk.
+            # Bunlar bu noktada tamamen gereksiz, siliyoruz.
+            rm -rf work/segs work/broll work/photos work/cards work/music work/motion work/ambient
+            df -h / | tail -1
+            DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 work/final.mp4)
+            PARTS=$(( SIZE_B / TARGET + 1 ))
+            SEG=$(python3 -c "print(max(60,int(float('$DUR')/$PARTS)+1))")
+            echo "video $SIZE -> $PARTS parca"
+            ffmpeg -y -v error -i work/final.mp4 -c copy -map 0 \
+                   -f segment -segment_time "$SEG" -reset_timestamps 1 \
+                   "work/bolum_%02d.mp4"
+            FILES=$(ls work/bolum_*.mp4 | tr '\n' ' ')
+            NOTE=" Video $PARTS parca halinde, sirayla indir."
+          fi
+
+          # Ayni ses dosyasi icin iki calistirma ust uste gelirse ikincisi
+          # "tag already exists" ile duserdi ve hazir video cope giderdi.
+          # Surum zaten varsa dosyayi onun uzerine ekliyoruz.
+          gh release create "${{ matrix.item.tag }}" $FILES \
+            -R "$GITHUB_REPOSITORY" -t "${{ matrix.item.title }}" \
+            -n "Hazir video ($SIZE).$NOTE Asagidaki dosyalara tikla." \
+          || gh release upload "${{ matrix.item.tag }}" $FILES \
+            -R "$GITHUB_REPOSITORY" --clobber
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/tag/${{ matrix.item.tag }}"
+          echo "url=$URL" >> $GITHUB_OUTPUT
+          {
+            echo "## ${{ matrix.item.title }}"
+            echo ""
+            echo "Indirme sayfasi: $URL"
+            echo ""
+            echo "Boyut: $SIZE"
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Bildirim (issue)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/brief.py content/current/script.json \
+                                   content/current/meta.json > /dev/null || exit 0
+          {
+            echo ""
+            echo "---"
+            echo "**Videoyu indir:** ${{ steps.release.outputs.url }}"
+          } >> work/kapak_brief.md
+          gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "VIDEO HAZIR — ${{ matrix.item.title }}" \
+            --body-file work/kapak_brief.md \
+            --assignee "${{ github.repository_owner }}" \
+          || gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "VIDEO HAZIR — ${{ matrix.item.title }}" \
+            --body-file work/kapak_brief.md
