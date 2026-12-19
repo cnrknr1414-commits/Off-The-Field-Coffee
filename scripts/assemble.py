@@ -307,6 +307,10 @@ class Broll:
         # same clip in the same order.
         self.i = self.rng.randrange(max(1, len(self.clips)))
         self.recent = []
+        # Bu videoda gercekten ekrana giren klipler. Video bitince
+        # work/used_broll.txt'ye yazilir; broll_rotation.py bunlari kaydeder
+        # ki sonraki videolar once hic kullanilmamis kliplerden kurulsun.
+        self.used_files = set()
         # A fixed cooldown of 8 was built for a depot of thirty clips. On a
         # big depot it let the picker keep circling its favourite hundred and
         # leave the rest on the shelf, so it now scales with the library: a
@@ -343,6 +347,7 @@ class Broll:
         if not avoid_repeat or n <= 2:
             f, d = self.clips[self.i % n]
             self.i += 1
+            self.used_files.add(f)
             return f, self.rng.uniform(0, max(0.0, d - need - 0.2))
 
         cool = min(self.cooldown, n - 1)
@@ -377,6 +382,7 @@ class Broll:
         f, d = self.clips[k]
         self.recent.append(k)
         self.i += 1
+        self.used_files.add(f)
         return f, self.rng.uniform(0, max(0.0, d - need - 0.2))
 
     def last(self):
@@ -1519,6 +1525,14 @@ def main():
         if PHOTO_FIRST:
             print(f"[assemble] farkli stok klip kullanildi: {len(broll.clips)}")
     print(f"[assemble] DONE -> work/final.mp4 ({ffdur(final)/60:.1f} min)")
+    try:
+        with open(os.path.join(BASE, "work", "used_broll.txt"), "w") as fh:
+            for f in sorted(broll.used_files):
+                fh.write(os.path.basename(f) + "\n")
+        print(f"[assemble] kullanilan stok klip: {len(broll.used_files)} "
+              f"-> work/used_broll.txt")
+    except Exception as e:
+        print(f"[assemble] kullanilan klip listesi yazilamadi: {e}")
 
 if __name__ == "__main__":
     main()

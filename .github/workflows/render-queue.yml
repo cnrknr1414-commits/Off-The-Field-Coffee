@@ -13,6 +13,15 @@ on:
   push:
     paths:
       - "content/queue/**"
+      # Ses dosyasini dogrudan reponun kokune atmak da yeterli
+      - "*.mp3"
+      - "*.wav"
+      - "*.m4a"
+      - "*.aac"
+      - "*.ogg"
+      - "*.flac"
+      - "*.MP3"
+      - "*.WAV"
   workflow_dispatch:
 
 permissions:
@@ -156,6 +165,12 @@ jobs:
             
             : > work/broll_new.txt
             : > work/broll_old.txt
+            # VIDEOLAR ARASI TEKRAR YOK: hangi klibin kac videoda kullanildigi
+            # "broll-kayit" release'inde tutuluyor. Secim rastgele degil, en az
+            # kullanilan klipten basliyor (bkz. scripts/broll_rotation.py).
+            gh release download broll-kayit -R "$GITHUB_REPOSITORY" \
+               -p broll_usage.json -D work --clobber 2>/dev/null \
+              || echo "kullanim kaydi yok — ilk video, tum klipler taze sayiliyor"
             for tag in $broll_tags; do
               gh release view "$tag" -R "$MEDIA_REPO" --json assets \
                  -q '.assets[] | "\(.createdAt)\t\(.name)"' 2>/dev/null \
@@ -197,8 +212,12 @@ jobs:
                 want_old=$(( want_old + add ))
               fi
               : > work/broll_pick.txt
-              [ "$want_new" -gt 0 ] && shuf -n "$want_new" work/broll_new.txt >> work/broll_pick.txt
-              [ "$want_old" -gt 0 ] && shuf -n "$want_old" work/broll_old.txt >> work/broll_pick.txt
+              [ "$want_new" -gt 0 ] && python3 scripts/broll_rotation.py pick \
+                  work/broll_usage.json "$want_new" "$VIDEO_TITLE" \
+                  < work/broll_new.txt >> work/broll_pick.txt
+              [ "$want_old" -gt 0 ] && python3 scripts/broll_rotation.py pick \
+                  work/broll_usage.json "$want_old" "$VIDEO_TITLE" \
+                  < work/broll_old.txt >> work/broll_pick.txt
               total=$(( want_new + want_old ))
               pct=0; [ "$total" -gt 0 ] && pct=$(( want_new * 100 / total ))
               echo "BU VIDEO: $want_new yeni + $want_old eski = $total klip  (%$pct yeni)"
@@ -347,6 +366,26 @@ jobs:
             echo ""
             echo "Boyut: $SIZE"
           } >> $GITHUB_STEP_SUMMARY
+
+      - name: Kullanilan klipleri kaydet
+        if: steps.release.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VIDEO_TITLE: ${{ matrix.item.title }}
+        run: |
+          # Ayni anda calisan baska bir video da kaydi guncellemis olabilir:
+          # en guncel hali indirip onun ustune ekliyoruz.
+          mkdir -p work/kayit
+          gh release download broll-kayit -R "$GITHUB_REPOSITORY" \
+             -p broll_usage.json -D work/kayit --clobber 2>/dev/null || true
+          python3 scripts/broll_rotation.py update work/kayit/broll_usage.json \
+             work/used_broll.txt "$VIDEO_TITLE"
+          gh release upload broll-kayit work/kayit/broll_usage.json \
+             -R "$GITHUB_REPOSITORY" --clobber \
+          || gh release create broll-kayit work/kayit/broll_usage.json \
+             -R "$GITHUB_REPOSITORY" -t "broll-kayit" \
+             -n "Stok kliplerin kullanim kaydi. Silme: silinirse sistem tum klipleri yeniden taze sayar."
 
       - name: Bildirim (issue)
         if: always()

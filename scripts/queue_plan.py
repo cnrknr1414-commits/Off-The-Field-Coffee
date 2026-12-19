@@ -72,23 +72,27 @@ def pushed_at(path):
 
 
 def main():
-    if not os.path.isdir(Q):
-        print("[queue] content/queue yok — yapacak is yok")
-        return emit([])
-
-    files = sorted(f for f in os.listdir(Q)
-                   if f.lower().endswith(AUDIO + TEXT) and not f.startswith("."))
+    # Ses dosyasi iki yere atilabilir: content/queue/ ya da dogrudan
+    # reponun koku. Ikisi de ayni kuyruk sayilir.
+    files = []
+    for folder, rel in ((Q, "content/queue"), (BASE, "")):
+        if not os.path.isdir(folder):
+            continue
+        for f in sorted(os.listdir(folder)):
+            full = os.path.join(folder, f)
+            if (os.path.isfile(full) and f.lower().endswith(AUDIO + TEXT)
+                    and not f.startswith(".")):
+                files.append((f, f"{rel}/{f}" if rel else f))
     if not files:
         print("[queue] kuyruk bos")
         return emit([])
 
     done = published()
     jobs, skipped = [], []
-    for f in files:
+    for f, path in files:
         t = title_of(f)
         tag = slug(t)
         if tag in done:
-            path = f"content/queue/{f}"
             when = pushed_at(path)
             # eski ayni adli video, ses dosyasi ondan SONRA yeniden gonderilmis
             if when and done[tag] and done[tag] < when:
@@ -103,7 +107,7 @@ def main():
         if any(j["tag"] == tag for j in jobs):
             print(f"[queue] ayni isimde ikinci dosya atlandi: {f}")
             continue
-        jobs.append({"path": os.path.join("content", "queue", f),
+        jobs.append({"path": path,
                      "title": t, "tag": tag,
                      "kind": "audio"})
 
