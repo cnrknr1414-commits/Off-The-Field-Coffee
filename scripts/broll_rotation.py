@@ -45,7 +45,17 @@ def pick(reg_path, n, seed):
         return (int(rec.get("count", 0)), rec.get("last", ""), h)
 
     rows.sort(key=key)
-    chosen = rows[:max(0, int(n))]
+    # Ayni anda calisan isler (JOB_INDEX 0, 1, 2...) listenin farkli
+    # dilimlerinden baslar; yoksa hepsi ayni "en az kullanilan" klipleri alirdi.
+    n = max(0, int(n))
+    try:
+        job = int(os.environ.get("JOB_INDEX", "0") or 0)
+    except ValueError:
+        job = 0
+    if rows and job > 0 and n < len(rows):
+        start = (job * n) % len(rows)
+        rows = rows[start:] + rows[:start]
+    chosen = rows[:n]
     fresh = sum(1 for r in chosen if not reg.get(r.split("\t", 1)[-1]))
     print(f"[rotation] {len(chosen)} klip secildi: {fresh} tanesi daha once "
           f"hic kullanilmamis, {len(chosen) - fresh} tanesi en eski kullanilanlar",
