@@ -11,6 +11,9 @@ name: render-queue
 # indirmeyi ve kanala yüklemeyi sahibi elle yapar.
 on:
   push:
+    # Sadece main: baska bir dala (ornegin yanlislikla acilan "broll3") yapilan
+    # push ayni videoyu ikinci kez kurmasin.
+    branches: [main]
     paths:
       - "content/queue/**"
       # Ses dosyasini dogrudan reponun kokune atmak da yeterli
@@ -27,6 +30,15 @@ on:
 permissions:
   contents: write
   issues: write
+
+# Calistirmalar ust uste binmesin, sirayla beklesin. Eskiden ses push'u ile
+# bir merge push'u ayni anda geldiginde iki calistirma da ayni sesi "yeni"
+# sanip ayni videoyu iki kez kuruyordu (Brock Purdy 3 kez render edildi).
+# Simdi ikincisi birincinin bitmesini bekliyor; bittiginde Release var
+# oldugu icin o sesi atliyor ve sadece gercekten yeni olanlari kuruyor.
+concurrency:
+  group: render-queue
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -118,6 +130,9 @@ jobs:
           # 3,9 saniyede bir kesim, yani ~450 kesim. 320 klip her klibi
           # 1,4 kez kullanirdi; 420 ile neredeyse her kesime ayri klip duser.
           BROLL_SAMPLE: ${{ vars.BROLL_SAMPLE || '420' }}
+          # Ayni anda kurulan videolar en az kullanilan listenin farkli
+          # dilimlerini alsin, birbirleriyle ayni klipleri paylasmasin.
+          JOB_INDEX: ${{ strategy.job-index }}
         run: |
           mkdir -p work/broll work/music work/photos work/ambient work/motion
           # b-roll birden fazla release'e bolunuyor: GitHub bir release'e en fazla
