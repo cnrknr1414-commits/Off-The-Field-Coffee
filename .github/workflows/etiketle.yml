@@ -1,8 +1,15 @@
 name: etiketle
-# Stok klipleri sahne turune gore etiketler (assets/broll_tags.json).
-# Tetik: assets/etiketle.istek dosyasini degistirip push etmek ya da elle
-# calistirmak. Video uretmez, render-queue'yu tetiklemez.
+# Stok klipleri ne gosterdigine gore etiketler (assets/broll_tags.json).
+# Sadece YENI klipleri indirir; yeni klip yoksa birkac saniyede biter.
+# Video uretmez, render-queue'yu tetiklemez.
+#   - broll release'i yayinlaninca / duzenlenince
+#   - her gece bir kez (sonradan eklenen klipler icin)
+#   - assets/etiketle.istek degisince ya da elle
 on:
+  release:
+    types: [published, edited]
+  schedule:
+    - cron: "17 2 * * *"
   push:
     paths:
       - "assets/etiketle.istek"
@@ -17,31 +24,45 @@ concurrency:
 
 jobs:
   tag:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'broll')
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Yeni klip var mi
+        id: yeni
+        run: |
+          python3 scripts/eksik_klipler.py > eksik.tsv
+          echo "etiketlenecek: $(wc -l < eksik.tsv)"
+          echo "n=$(wc -l < eksik.tsv)" >> $GITHUB_OUTPUT
       - uses: actions/setup-python@v5
+        if: steps.yeni.outputs.n != '0'
         with:
           python-version: "3.11"
       - name: Kurulum
+        if: steps.yeni.outputs.n != '0'
         run: |
           command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -q open_clip_torch pillow
       - name: Klipleri indir
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: steps.yeni.outputs.n != '0'
         run: |
-          mkdir -p work/broll
-          for tag in $(gh release list -R "$GITHUB_REPOSITORY" -L 200 --json tagName -q '.[].tagName' | grep -E '^broll[0-9]*$'); do
-            mkdir -p "work/broll/$tag"
-            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "work/broll/$tag" --clobber || true
-          done
+          dl() { mkdir -p "work/broll/$1"
+            for i in 1 2 3; do gh release download "$1" -R "$GITHUB_REPOSITORY" -p "$2" -D "work/broll/$1" --clobber && return 0; sleep 3; done
+            echo "indirilemedi: $1/$2"; }
+          export -f dl
+          tr '\t\n' '\0\0' < eksik.tsv | xargs -0 -n 2 -P 8 bash -c 'dl "$1" "$2"' _
           echo "indirilen: $(find work/broll -type f | wc -l)"
       - name: Etiketle
+        if: steps.yeni.outputs.n != '0'
         run: python3 scripts/tag_broll.py
       - name: Kaydet
+        if: steps.yeni.outputs.n != '0'
         run: |
           git config user.name "etiketle-bot"
           git config user.email "actions@users.noreply.github.com"

@@ -41,5 +41,17 @@
   ],
   "overlay_every_sec": 25,
   "bounce": true,
-  "thumb_engine": "none"
+  "thumb_engine": "none",
+  "auto_photos": false,
+  "scene_words": {
+    "qb": "purdy",
+    "catch": "kittle aiyuk deebo",
+    "stadium": "levi's levis",
+    "coach": "shanahan saleh",
+    "crowd": "faithful",
+    "fans": "faithful"
+  },
+  "scene_prompts": {
+    "fans": "football fans wearing red and gold jerseys"
+  }
 }

@@ -274,14 +274,14 @@ SEMANTIC = float(os.environ.get("BROLL_SEMANTIC", "3.0"))
 _SCENE_WORDS = {
     "play":      "play plays drive drives offense offensive yards yard run running snap scrimmage",
     "tackle":    "tackle tackles defense defensive sack sacks hit hits pass-rush rush blitz linebacker",
-    "qb":        "quarterback qb purdy throw throws threw pass passing passes pocket",
-    "catch":     "catch catches caught receiver receivers kittle aiyuk deebo target targets reception",
+    "qb":        "quarterback qb throw throws threw pass passing passes pocket",
+    "catch":     "catch catches caught receiver receivers target targets reception",
     "celebrate": "touchdown touchdowns score scored win wins won victory celebrate celebration",
-    "crowd":     "fans crowd faithful roar loud cheering atmosphere",
-    "fans":      "fanbase supporters faithful jersey jerseys",
-    "stadium":   "stadium levi's levis arena venue",
+    "crowd":     "fans crowd roar loud cheering atmosphere",
+    "fans":      "fanbase supporters jersey jerseys",
+    "stadium":   "stadium arena venue",
     "night":     "night primetime sunday monday thursday lights",
-    "coach":     "shanahan coach coaches coaching coordinator saleh staff headset playcall play-call",
+    "coach":     "coach coaches coaching coordinator staff headset playcall play-call",
     "press":     "said says told press podium reporters media interview announced announcement revealed",
     "practice":  "practice practices training drills workout preparing preparation walkthrough",
     "locker":    "locker teammates team-mates chemistry",
@@ -292,6 +292,10 @@ _SCENE_WORDS = {
     "referee":   "referee referees penalty flag officials",
     "sideline":  "sideline bench backup",
 }
+# Takima ozel kelimeler (oyuncu, koc, stadyum adlari) channel.json
+# "scene_words" alanindan gelir; kod butun kanallarda aynidir.
+for _sc, _ws in (_CH_GET("scene_words", {}) or {}).items():
+    _SCENE_WORDS[_sc] = _SCENE_WORDS.get(_sc, "") + " " + str(_ws).lower()
 _WORD2SCENE = {}
 for _sc, _ws in _SCENE_WORDS.items():
     for _w in _ws.split():

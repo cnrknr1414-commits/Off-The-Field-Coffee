@@ -51,6 +51,11 @@ def main():
     W, H = probe_wh(final)
     font = os.path.join(BASE, "assets", "Oswald-Var.ttf")
 
+    try:
+        col = "0x%02X%02X%02X" % tuple(json.load(open(os.path.join(
+            BASE, "channel.json"), encoding="utf-8"))["palette"]["primary"])
+    except Exception:
+        col = "0x202020"
     inputs, chains, last = ["-i", final], [], "0:v"
     for k, w in enumerate(wins, 1):
         inputs += ["-i", os.path.join(qdir, "_roportaj", w["clip"])]
@@ -69,7 +74,7 @@ def main():
             fs = max(28, H // 22)
             chains.append(
                 f"[{last}]drawtext=fontfile='{font}':text='{esc(who.upper())}':"
-                f"fontsize={fs}:fontcolor=white:box=1:boxcolor=0xAA0000@0.85:"
+                f"fontsize={fs}:fontcolor=white:box=1:boxcolor={col}@0.85:"
                 f"boxborderw={fs // 2}:x={W // 20}:y=h-{H // 6}:"
                 f"enable='between(t,{s + 0.3:.3f},{min(e, s + 6):.3f})'[{nxt}]")
             last = nxt

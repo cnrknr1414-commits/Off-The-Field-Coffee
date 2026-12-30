@@ -25,7 +25,7 @@ SCENES = {
     "catch":      "a receiver catching a football",
     "celebrate":  "football players celebrating a touchdown",
     "crowd":      "a cheering crowd of fans in a stadium",
-    "fans":       "football fans wearing red and gold jerseys",
+    "fans":       "football fans wearing team jerseys",
     "stadium":    "a wide aerial shot of a football stadium",
     "night":      "stadium lights at night",
     "coach":      "a football coach on the sideline wearing a headset",
@@ -35,7 +35,6 @@ SCENES = {
     "closeup":    "close up of a football player wearing a helmet",
     "injury":     "an injured football player on the ground with medical staff",
     "kick":       "a kicker kicking a field goal",
-    "city":       "the san francisco skyline and golden gate bridge",
     "huddle":     "football players standing in a huddle",
     "referee":    "a referee signaling on a football field",
     "sideline":   "players standing on the sideline bench",
@@ -71,6 +70,12 @@ def main():
     model, _, prep = open_clip.create_model_and_transforms(
         "ViT-B-32", pretrained="laion2b_s34b_b79k")
     tok = open_clip.get_tokenizer("ViT-B-32")
+    # Takima ozel sahne tarifleri (forma rengi vb.) channel.json'dan
+    try:
+        ch = json.load(open(os.path.join(BASE, "channel.json"), encoding="utf-8"))
+        SCENES.update({k: v for k, v in (ch.get("scene_prompts") or {}).items() if k in SCENES})
+    except (OSError, ValueError):
+        pass
     keys = list(SCENES)
     with torch.no_grad():
         t = model.encode_text(tok([SCENES[k] if k in ("endcard", "titlecard")
