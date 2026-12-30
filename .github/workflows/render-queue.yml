@@ -335,6 +335,11 @@ jobs:
           set -o pipefail
           python3 scripts/assemble.py content/current/script.json 2>&1 | tee work/assemble.log
 
+      - name: Roportaj yerlestir
+        env:
+          AUDIO_FILE: ${{ matrix.item.path }}
+        run: python3 scripts/roportaj_yerlestir.py "$AUDIO_FILE" || echo "roportaj yerlestirilemedi, video stok goruntuyle devam ediyor"
+
       - name: Teslimat paketi
         env:
           AUDIO_FILE: ${{ matrix.item.path }}

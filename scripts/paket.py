@@ -72,6 +72,10 @@ def main():
     if not src:
         src = "Bu video icin kaynak listesi eklenmedi."
         warn.append("Kaynak listesi yok: gercek alintilar dogrulanmadan yayinlanmamali.")
+    rp = read(os.path.join(BASE, "work", "roportajlar.txt"))
+    if rp:
+        src += "\n\nRÖPORTAJ BOLUMLERI (video saniyesi <- kaynak klip ve zaman kodu):\n" + rp
+        warn.append("Videoda gercek roportaj var: kullanim hakkini yayindan once kontrol et.")
     open(os.path.join(OUT, "kaynaklar.txt"), "w", encoding="utf-8").write(src.strip() + "\n")
 
     # ---- teknik rapor
