@@ -306,6 +306,7 @@ def _load_tags():
         return {}
 
 BROLL_TAGS = _load_tags()
+CARD_MAX = float(os.environ.get("BROLL_CARD_MAX", "0.02"))
 
 def scenes_for(words):
     """Kelime listesinden istenen sahne turleri -> agirlik."""
@@ -342,6 +343,13 @@ class Broll:
         self.fams = []
         files = media_lib("broll", ("*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v",
                                     "*.MP4", "*.MOV"))
+        # Kapanis karti ("SUBSCRIBE NOW"), logo ve sponsor yazisi iceren klipler
+        # havuza hic girmez (tag_broll.py "card" puani; 946 klipte bakildi).
+        cards = [f for f in files if
+                 BROLL_TAGS.get(os.path.basename(f), {}).get("card", 0) >= CARD_MAX]
+        if cards and len(cards) < len(files) / 2:
+            files = [f for f in files if f not in set(cards)]
+            print(f"[assemble] {len(cards)} kapanis karti/logo klibi elendi")
         scanned = []
         for f, d, sig in scan_clips(files):
             if d >= 3.0:
