@@ -325,7 +325,13 @@ def scene_match(path, want):
     tag = BROLL_TAGS.get(os.path.basename(path))
     if not tag:
         return 0.0
-    s = tag.get("s", {})
+    s = dict(tag.get("s", {}))
+    # CLIP "kick" etiketini pratikte kenar cizgisi ve mac yayini karelerine
+    # veriyor (946 klipte kontrol edildi). O yuzden oyun/kenar cizgisi
+    # isteyen cumlelerde o puan da sayilir.
+    k = s.get("kick", 0.0)
+    for sc in ("sideline", "play"):
+        s[sc] = max(s.get(sc, 0.0), k * 0.8)
     tot = sum(want.values())
     return sum(s.get(sc, 0.0) * n for sc, n in want.items()) / tot
 
