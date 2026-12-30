@@ -34,10 +34,7 @@
   "body_cut": 3.4,
   "photo_zoom": 0.08,
   "overlay_kinds": [
-    "speech",
-    "lower3",
-    "comic",
-    "chat"
+    "lower3"
   ],
   "overlay_every_sec": 25,
   "bounce": true,

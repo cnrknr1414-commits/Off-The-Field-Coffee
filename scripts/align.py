@@ -159,14 +159,17 @@ def punch_phrase(words, max_words=4):
     a viewer stop. If nothing in the block clears that bar, we return nothing
     and the screen simply stays on the footage — which is the default anyway.
     """
-    toks = [re.sub(r"[^A-Za-z0-9$%.\-]", "", w) for _, _, w in words]
+    raw = [w for _, _, w in words]
+    toks = [re.sub(r"[^A-Za-z0-9$%.\-']", "", w).strip(".-'") for w in raw]
+    # cumle ya da virgul sinirini asan obek anlamsiz oluyor ("ME IM DEAD")
+    ends = [bool(re.search(r"[.!?,;:\u2014]['\"\u201d]?$", w)) for w in raw]
     best, best_score, best_i = None, 1, 0        # score must beat 1 to qualify
     for i in range(len(toks)):
         for L in range(2, max_words + 1):
             if i + L > len(toks):
                 break
             span = toks[i:i + L]
-            if any(not t for t in span):
+            if any(not t for t in span) or any(ends[i:i + L - 1]):
                 break
             low = [t.lower() for t in span]
             if low[0] in STOP_START or low[-1] in STOP_START:
