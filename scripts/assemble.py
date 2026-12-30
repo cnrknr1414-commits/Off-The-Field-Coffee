@@ -272,26 +272,25 @@ def one_per_track(files, prefer=(".mp3", ".m4a", ".wav", ".flac")):
 # hicbir sahneye denk gelmiyorsa secim eskisi gibi calisir.
 SEMANTIC = float(os.environ.get("BROLL_SEMANTIC", "3.0"))
 _SCENE_WORDS = {
-    "play":      "play plays drive drives offense offensive yards yard rushing run running snap scrimmage",
+    "play":      "play plays drive drives offense offensive yards yard run running snap scrimmage",
     "tackle":    "tackle tackles defense defensive sack sacks hit hits pass-rush rush blitz linebacker",
-    "qb":        "quarterback qb purdy throw throws threw pass passing passes arm pocket",
+    "qb":        "quarterback qb purdy throw throws threw pass passing passes pocket",
     "catch":     "catch catches caught receiver receivers kittle aiyuk deebo target targets reception",
-    "celebrate": "touchdown touchdowns score scored win wins won victory celebrate celebration huge massive",
+    "celebrate": "touchdown touchdowns score scored win wins won victory celebrate celebration",
     "crowd":     "fans crowd faithful roar loud cheering atmosphere",
     "fans":      "fanbase supporters faithful jersey jerseys",
-    "stadium":   "stadium levi's levis arena venue building home",
+    "stadium":   "stadium levi's levis arena venue",
     "night":     "night primetime sunday monday thursday lights",
     "coach":     "shanahan coach coaches coaching coordinator saleh staff headset playcall play-call",
-    "press":     "said says told press conference podium reporters media interview statement announced announcement revealed",
-    "practice":  "practice practices training drills workout preparing preparation week walkthrough",
-    "locker":    "locker room teammates team-mates chemistry",
-    "closeup":   "focus emotion emotional face pressure leader leadership player",
+    "press":     "said says told press podium reporters media interview announced announcement revealed",
+    "practice":  "practice practices training drills workout preparing preparation walkthrough",
+    "locker":    "locker teammates team-mates chemistry",
+    "closeup":   "emotion emotional face pressure leader leadership",
     "injury":    "injury injured injuries hurt ankle knee hamstring status questionable doubtful return recovery",
-    "kick":      "kicker kick field goal punt punter special teams extra point",
-    "city":      "san francisco bay city bridge california",
-    "huddle":    "huddle together unit",
-    "referee":   "referee referees penalty flag officials call ruling",
-    "sideline":  "sideline bench waiting backup depth chart",
+    "kick":      "kicker kick punt punter",
+    "huddle":    "huddle unit",
+    "referee":   "referee referees penalty flag officials",
+    "sideline":  "sideline bench backup",
 }
 _WORD2SCENE = {}
 for _sc, _ws in _SCENE_WORDS.items():
@@ -451,11 +450,14 @@ class Broll:
                 if want:
                     m = scene_match(self.clips[c][0], want)
                     score *= 1.0 + SEMANTIC * m * 4
-                    self._sem_hits = getattr(self, "_sem_hits", 0) + (m > 0.15)
                 score *= (0.6 + 0.4 * self.rng.random())   # keep it unpredictable
                 if score > best_score:
                     best, best_score = c, score
             k = best
+            if want:
+                self._sem_want = getattr(self, "_sem_want", 0) + 1
+                self._sem_ok = (getattr(self, "_sem_ok", 0) +
+                                (scene_match(self.clips[k][0], want) >= 0.25))
 
         f, d = self.clips[k]
         self.recent.append(k)
@@ -518,11 +520,20 @@ def _install_new_old_mix(cls):
         shown = getattr(self, "_mix_total", 0)
         fresh = getattr(self, "_mix_new", 0)
         want_new = fresh < NEW_MIX * (shown + 1)
-        res = base_pick(self, need, *a, **kw)
-        for _ in range(6):
-            if is_new(res[0]) == want_new:
-                break
+        # Reddedilen klip geri konur: eskiden "kullanildi" sayilip havuzu
+        # bosuna tuketiyordu (235 kesimlik video 410 klibi bitiriyordu).
+        # Aranan turden kullanilmamis klip kalmadiysa hic yeniden cekilmez.
+        left = any(is_new(f) == want_new and f not in self.used_files
+                   for f, _ in self.clips)
+        for t in range(7):
+            snap = (len(self.recent), self.i, set(self.used_files),
+                    getattr(self, "_sem_want", 0), getattr(self, "_sem_ok", 0))
             res = base_pick(self, need, *a, **kw)
+            if not left or t == 6 or is_new(res[0]) == want_new:
+                break
+            del self.recent[snap[0]:]
+            self.i, self.used_files = snap[1], snap[2]
+            self._sem_want, self._sem_ok = snap[3], snap[4]
         self._mix_total = shown + 1
         self._mix_new = fresh + (1 if is_new(res[0]) else 0)
         return res
@@ -1601,7 +1612,8 @@ def main():
               f"(stok %{100 * mix_tally['stock'] / tot:.0f})  "
               f"{mix_tally['collage']} kolaj yazi")
         print(f"[assemble] akilli b-roll: {len(BROLL_TAGS)} etiketli klip, "
-              f"{getattr(broll, '_sem_hits', 0)} aday anlatima uydu "
+              f"sahne isteyen {getattr(broll, '_sem_want', 0)} kesimin "
+              f"{getattr(broll, '_sem_ok', 0)} tanesine uyan klip kondu "
               f"(guc {SEMANTIC})")
         if PHOTO_FIRST:
             print(f"[assemble] farkli stok klip kullanildi: {len(broll.clips)}")
