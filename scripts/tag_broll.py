@@ -39,7 +39,12 @@ SCENES = {
     "huddle":     "football players standing in a huddle",
     "referee":    "a referee signaling on a football field",
     "sideline":   "players standing on the sideline bench",
+    # Kurguya GIRMEYECEK kareler: baska kanallarin kapanis/baslik kartlari.
+    # Bunlardan biri one cikarsa assemble.py klibi havuza almaz.
+    "endcard":    "a youtube end screen graphic with the words subscribe now and empty boxes",
+    "titlecard":  "a graphic title card with large text on a plain background",
 }
+VERSION = 2      # sahne listesi degisince artir: butun klipler yeniden etiketlenir
 
 
 def frames(path, tmp):
@@ -68,7 +73,8 @@ def main():
     tok = open_clip.get_tokenizer("ViT-B-32")
     keys = list(SCENES)
     with torch.no_grad():
-        t = model.encode_text(tok([f"a photo of {SCENES[k]}" for k in keys]))
+        t = model.encode_text(tok([SCENES[k] if k in ("endcard", "titlecard")
+                                   else f"a photo of {SCENES[k]}" for k in keys]))
         t /= t.norm(dim=-1, keepdim=True)
 
     tags = {}
@@ -77,7 +83,7 @@ def main():
     files = sorted(glob.glob(os.path.join(BASE, "work", "broll", "**", "*.*"),
                              recursive=True))
     files = [f for f in files if f.lower().endswith((".mp4", ".mov", ".mkv", ".webm", ".m4v"))]
-    todo = [f for f in files if os.path.basename(f) not in tags]
+    todo = [f for f in files if tags.get(os.path.basename(f), {}).get("v") != VERSION]
     print(f"[tag] {len(files)} klip, {len(todo)} yeni etiketlenecek", flush=True)
 
     for n, f in enumerate(todo, 1):
@@ -90,9 +96,12 @@ def main():
                 v = model.encode_image(x)
                 v /= v.norm(dim=-1, keepdim=True)
                 sim = (100.0 * v.mean(0, keepdim=True) @ t.T).softmax(dim=-1)[0]
+                # kart klibin sadece bir bolumunde olabilir: en kotu kareye bak
+                per = (100.0 * v @ t.T).softmax(dim=-1)
+                card = float(per[:, [keys.index("endcard"), keys.index("titlecard")]].sum(-1).max())
         s = {k: round(float(sim[j]), 3) for j, k in enumerate(keys)}
         top = sorted(s, key=s.get, reverse=True)[:3]
-        tags[os.path.basename(f)] = {"top": top, "s": s}
+        tags[os.path.basename(f)] = {"top": top, "s": s, "card": round(card, 3), "v": VERSION}
         if n % 50 == 0 or n == len(todo):
             print(f"[tag] {n}/{len(todo)}  {os.path.basename(f)} -> {top}", flush=True)
             json.dump(tags, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)

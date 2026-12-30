@@ -76,6 +76,63 @@ def transcribe(wav):
     return out
 
 
+def script_words():
+    """Seslendirilen asil metnin kelimeleri (varsa)."""
+    src = os.environ.get("AUDIO_FILE", "")
+    if not src:
+        return []
+    stem = os.path.splitext(os.path.basename(src))[0]
+    path = os.path.join(BASE, "content", "queue", "_metin", stem + ".txt")
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    text = re.sub(r"\[[^\]]*\]", " ", text).replace("\u2019", "'")
+    return [w for w in text.split() if re.search(r"[A-Za-z0-9]", w)]
+
+
+def correct_from_script(sentences, ref):
+    """Whisper'in zamanlari + asil metnin yazimi.
+
+    Whisper oyuncu adlarini kulaktan yaziyor ("Deommodore Lenoir" ekrana
+    "DECA MODORE -LANOIS" diye cikti). Metin elimizde: iki kelime dizisi
+    hizalanir, zamanlar Whisper'dan, yazim metinden alinir. Uzun farklar
+    (metinde olmayan gercek roportaj konusmasi) oldugu gibi birakilir.
+    """
+    import difflib
+    flat = [(k, w) for k, s in enumerate(sentences) for w in s[3]]
+    if not flat or not ref:
+        return sentences
+    key = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())
+    sm = difflib.SequenceMatcher(None, [key(w[2]) for _, w in flat],
+                                 [key(w) for w in ref], autojunk=False)
+    if sm.ratio() < 0.6:
+        print(f"[align] metin sese uymuyor ({sm.ratio():.2f}), duzeltme yapilmadi")
+        return sentences
+    out, fixed = [], 0
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            out += [(flat[i][0], (flat[i][1][0], flat[i][1][1], ref[j]))
+                    for i, j in zip(range(i1, i2), range(j1, j2))]
+        elif op == "replace" and i2 - i1 <= 8 and j2 - j1 <= 8:
+            t0, t1, n = flat[i1][1][0], flat[i2 - 1][1][1], j2 - j1
+            for m in range(n):
+                sent = flat[i1 + min(i2 - i1 - 1, m * (i2 - i1) // n)][0]
+                out.append((sent, (t0 + (t1 - t0) * m / n,
+                                   t0 + (t1 - t0) * (m + 1) / n, ref[j1 + m])))
+            fixed += n
+        elif op != "insert":
+            out += flat[i1:i2]
+    res = []
+    for k, s in enumerate(sentences):
+        ws = [w for kk, w in out if kk == k]
+        res.append((s[0], s[1], " ".join(w[2] for w in ws), ws) if ws else s)
+    print(f"[align] metinle hizalandi (benzerlik {sm.ratio():.2f}), "
+          f"{fixed} kelimenin yazimi duzeltildi")
+    return res
+
+
 def blocks(sentences, target_words=45):
     """Group sentences into edit blocks. A block is one 'paragraph' to the
     editor: one span of speech that gets its own run of cuts."""
@@ -193,6 +250,11 @@ def main():
     sentences = transcribe(wav)
     if not sentences:
         sys.exit("[align] no speech found in the recording")
+
+    try:
+        sentences = correct_from_script(sentences, script_words())
+    except Exception as e:                  # yazim duzeltmesi render'i dusurmesin
+        print(f"[align] metin duzeltmesi atlandi: {e}")
 
     groups = blocks(sentences)
     punch_every = int(os.environ.get("PUNCH_EVERY", "4"))
