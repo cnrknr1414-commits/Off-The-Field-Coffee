@@ -265,6 +265,70 @@ def one_per_track(files, prefer=(".mp3", ".m4a", ".wav", ".flac")):
             best[stem] = (rank, f)
     return sorted(v[1] for v in best.values())
 
+# ---------------------------------------------------------------- anlam
+# Akilli b-roll: assets/broll_tags.json (tag_broll.py, CLIP ile) her klibin
+# ne gosterdigini tutar. Kesim sirasinda soylenen kelimeler sahne turune
+# cevrilir ve o sahneyi gosteren klipler one cikar. Dosya yoksa ya da cumle
+# hicbir sahneye denk gelmiyorsa secim eskisi gibi calisir.
+SEMANTIC = float(os.environ.get("BROLL_SEMANTIC", "3.0"))
+_SCENE_WORDS = {
+    "play":      "play plays drive drives offense offensive yards yard rushing run running snap scrimmage",
+    "tackle":    "tackle tackles defense defensive sack sacks hit hits pass-rush rush blitz linebacker",
+    "qb":        "quarterback qb purdy throw throws threw pass passing passes arm pocket",
+    "catch":     "catch catches caught receiver receivers kittle aiyuk deebo target targets reception",
+    "celebrate": "touchdown touchdowns score scored win wins won victory celebrate celebration huge massive",
+    "crowd":     "fans crowd faithful roar loud cheering atmosphere",
+    "fans":      "fanbase supporters faithful jersey jerseys",
+    "stadium":   "stadium levi's levis arena venue building home",
+    "night":     "night primetime sunday monday thursday lights",
+    "coach":     "shanahan coach coaches coaching coordinator saleh staff headset playcall play-call",
+    "press":     "said says told press conference podium reporters media interview statement announced announcement revealed",
+    "practice":  "practice practices training drills workout preparing preparation week walkthrough",
+    "locker":    "locker room teammates team-mates chemistry",
+    "closeup":   "focus emotion emotional face pressure leader leadership player",
+    "injury":    "injury injured injuries hurt ankle knee hamstring status questionable doubtful return recovery",
+    "kick":      "kicker kick field goal punt punter special teams extra point",
+    "city":      "san francisco bay city bridge california",
+    "huddle":    "huddle together unit",
+    "referee":   "referee referees penalty flag officials call ruling",
+    "sideline":  "sideline bench waiting backup depth chart",
+}
+_WORD2SCENE = {}
+for _sc, _ws in _SCENE_WORDS.items():
+    for _w in _ws.split():
+        _WORD2SCENE.setdefault(_w, []).append(_sc)
+
+def _load_tags():
+    path = os.path.join(BASE, "assets", "broll_tags.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+BROLL_TAGS = _load_tags()
+
+def scenes_for(words):
+    """Kelime listesinden istenen sahne turleri -> agirlik."""
+    want = {}
+    for w in words or []:
+        t = w[1] if isinstance(w, (tuple, list)) else w
+        t = re.sub(r"[^a-z'\-]", "", str(t).lower())
+        for sc in _WORD2SCENE.get(t, ()):
+            want[sc] = want.get(sc, 0) + 1
+    return want
+
+def scene_match(path, want):
+    """0..1: klip istenen sahneyi ne kadar gosteriyor."""
+    if not want:
+        return 0.0
+    tag = BROLL_TAGS.get(os.path.basename(path))
+    if not tag:
+        return 0.0
+    s = tag.get("s", {})
+    tot = sum(want.values())
+    return sum(s.get(sc, 0.0) * n for sc, n in want.items()) / tot
+
 class Broll:
     def __init__(self, rng):
         self.rng = rng
@@ -331,7 +395,7 @@ class Broll:
     def any(self):
         return len(self.clips) > 0
 
-    def pick(self, need, avoid_repeat=True):
+    def pick(self, need, avoid_repeat=True, words=None):
         """Next clip, chosen to look different from the one before it.
 
         A cooldown alone only stops the *same file* coming back. With a large
@@ -360,7 +424,11 @@ class Broll:
         else:
             prev = self.recent[-1] if self.recent else None
             prev2 = self.recent[-2] if len(self.recent) > 1 else None
-            cands = self.rng.sample(fresh, min(self.tries, len(fresh)))
+            want = scenes_for(words) if (SEMANTIC > 0 and BROLL_TAGS) else {}
+            # Anlatim bir sahne istiyorsa daha genis aday havuzuna bakilir ki
+            # uyan klip bulunabilsin; istemiyorsa eskisi gibi.
+            n_try = self.tries * (4 if want else 1)
+            cands = self.rng.sample(fresh, min(n_try, len(fresh)))
             if prev is not None:
                 same_shoot = [c for c in cands if self.fams[c] == self.fams[prev]]
                 widened = [c for c in cands if self.fams[c] != self.fams[prev]]
@@ -374,6 +442,10 @@ class Broll:
                     score *= sig_distance(self.sigs[c], self.sigs[prev]) ** 2
                 if prev2 is not None:
                     score *= sig_distance(self.sigs[c], self.sigs[prev2])
+                if want:
+                    m = scene_match(self.clips[c][0], want)
+                    score *= 1.0 + SEMANTIC * m * 4
+                    self._sem_hits = getattr(self, "_sem_hits", 0) + (m > 0.15)
                 score *= (0.6 + 0.4 * self.rng.random())   # keep it unpredictable
                 if score > best_score:
                     best, best_score = c, score
@@ -1230,7 +1302,7 @@ def main():
                     else:
                         mix_tally["stock"] += 1
                         budget[0] -= 1
-                        src, start = broll.pick(cut_d)
+                        src, start = broll.pick(cut_d, words=hk_w)
                         broll_cut(src, start, cut_d, part,
                                   caption=cap0, big_word=big)
                 parts.append(f"file '{part}'")
@@ -1382,7 +1454,7 @@ def main():
                         start = rng.uniform(0, max(0.0, d_src - cd - 0.2))
                         zoom = 1.28
                     else:
-                        src, start = broll.pick(cd)
+                        src, start = broll.pick(cd, words=fw)
 
                     # Slow motion on a punch line, rationed: more than one
                     # every half minute and it stops being an accent.
@@ -1522,6 +1594,9 @@ def main():
               f"{mix_tally['motion']} hareketli grafik  "
               f"(stok %{100 * mix_tally['stock'] / tot:.0f})  "
               f"{mix_tally['collage']} kolaj yazi")
+        print(f"[assemble] akilli b-roll: {len(BROLL_TAGS)} etiketli klip, "
+              f"{getattr(broll, '_sem_hits', 0)} aday anlatima uydu "
+              f"(guc {SEMANTIC})")
         if PHOTO_FIRST:
             print(f"[assemble] farkli stok klip kullanildi: {len(broll.clips)}")
     print(f"[assemble] DONE -> work/final.mp4 ({ffdur(final)/60:.1f} min)")

@@ -331,7 +331,15 @@ jobs:
           #   ... hepsi tek havuzda, her videoya kendi tohumuyla karışık gelir.
           CUTIN_RATE: "0"
           BROLL_COOLDOWN: "100000"
-        run: python3 scripts/assemble.py content/current/script.json
+        run: |
+          set -o pipefail
+          python3 scripts/assemble.py content/current/script.json 2>&1 | tee work/assemble.log
+
+      - name: Teslimat paketi
+        env:
+          AUDIO_FILE: ${{ matrix.item.path }}
+          VIDEO_TITLE: ${{ matrix.item.title }}
+        run: python3 scripts/paket.py "$AUDIO_FILE" "$VIDEO_TITLE" || true
 
       - name: Videoyu indirmeye aç
         id: release
@@ -367,6 +375,10 @@ jobs:
           # Ayni ses dosyasi icin iki calistirma ust uste gelirse ikincisi
           # "tag already exists" ile duserdi ve hazir video cope giderdi.
           # Surum zaten varsa dosyayi onun uzerine ekliyoruz.
+          # Teslimat paketi (metin, aciklama, kaynaklar, rapor) videonun yanina
+          for f in anlatim aciklama kaynaklar rapor; do
+            [ -s "work/paket/$f.txt" ] && FILES="$FILES work/paket/$f.txt"
+          done
           gh release create "${{ matrix.item.tag }}" $FILES \
             -R "$GITHUB_REPOSITORY" -t "${{ matrix.item.title }}" \
             -n "Hazir video ($SIZE).$NOTE Asagidaki dosyalara tikla." \
